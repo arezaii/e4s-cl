@@ -8,7 +8,7 @@ This command is used internally and thus cloaked from the UI
 
 from typing import Union, List
 from pathlib import Path
-import re 
+import re
 from sotools.linker import resolve
 from sotools.libraryset import LibrarySet, Library
 from e4s_cl import (
@@ -214,6 +214,25 @@ def generate_rtld_path(container: Container,
     return path_list + [container.import_library_dir]
 
 
+def _parse_file_mapping(file_spec: str) -> tuple:
+    """Parse a file specification that may contain host:container path mapping.
+
+    Args:
+        file_spec: Either a simple path or "host_path:container_path" mapping
+
+    Returns:
+        tuple: (host_path, container_path) where container_path is None if no mapping
+    """
+    # Check if this looks like a path mapping (contains colon but isn't a Windows path)
+    if ':' in file_spec and not (len(file_spec) >= 2 and file_spec[1] == ':'):
+        # Split on first colon to handle cases like "C:\path" or paths with multiple colons
+        host_path, container_path = file_spec.split(':', 1)
+        return (host_path.strip(), container_path.strip())
+    else:
+        # Simple path - bind in place
+        return (file_spec, None)
+
+
 def _check_access(path: Union[Path, str]) -> bool:
     check = Path(path).exists()
 
@@ -336,7 +355,7 @@ class ExecuteCommand(AbstractCommand):
 
         parser.add_argument('--files',
                             type=arguments.posix_path_list,
-                            help="Files to bind, comma-separated",
+                            help="Files to bind, comma-separated. Use 'host_path:container_path' for custom destinations",
                             default=[],
                             metavar='files')
 
@@ -388,9 +407,21 @@ class ExecuteCommand(AbstractCommand):
             # it offers, using the entrypoint and the above libraries
             container.get_data()
 
-        # Bind all accessible requested files
-        for path in filter(_check_access, args.files or []):
-            container.bind_file(path, option=FileOptions.READ_WRITE)
+        # Bind all accessible requested files (supports both simple paths and host:container mappings)
+        for file_spec in args.files or []:
+            host_path_str, container_path_str = _parse_file_mapping(file_spec)
+            host_path = Path(host_path_str)
+
+            if _check_access(host_path):
+                if container_path_str:
+                    # Custom mapping
+                    container_path = Path(container_path_str)
+                    container.bind_file(host_path, dest=container_path, option=FileOptions.READ_WRITE)
+                else:
+                    # Simple binding to same location
+                    container.bind_file(host_path, option=FileOptions.READ_WRITE)
+            else:
+                LOGGER.warning("Skipping inaccessible file: %s", host_path)
 
         # This script is sourced before any other command in the container
         params.source_script_path = args.source
@@ -409,7 +440,7 @@ class ExecuteCommand(AbstractCommand):
         for shared_object in final_libset:
             import_library(shared_object, container)
 
-        # MPICH-family aliasing 
+        # MPICH-family aliasing
         alias_guest_mpi_sonames_conservative(final_libset, container)
 
         if wi4mpi_install_dir is None:

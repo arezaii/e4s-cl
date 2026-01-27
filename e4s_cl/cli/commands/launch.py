@@ -40,7 +40,7 @@ from e4s_cl.cli import arguments
 from e4s_cl.util import run_e4scl_subprocess
 from e4s_cl.cli.command import AbstractCommand
 from e4s_cl.cf.launchers import interpret, get_reserved_directories
-from e4s_cl.model.profile import Profile
+from e4s_cl.model.profile import Profile, parse_file_mapping
 from e4s_cl.cf.containers import EXPOSED_BACKENDS
 from e4s_cl.cf.detect_mpi import (
     detect_mpi,
@@ -75,7 +75,32 @@ class Parameters:
     source: Path = None
     libraries: set = field(default_factory=set)
     files: set = field(default_factory=set)
+    file_mappings: dict = field(default_factory=dict)  # host -> container path mappings
     wi4mpi: Path = None
+
+
+def _process_file_mappings(file_list):
+    """Process a list of file specifications, extracting mappings and simple paths.
+
+    Args:
+        file_list: List of file specs (may include "host:container" mappings)
+
+    Returns:
+        tuple: (simple_paths_set, mappings_dict)
+    """
+    simple_paths = set()
+    mappings = {}
+
+    for file_spec in file_list or []:
+        host_path, container_path = parse_file_mapping(file_spec)
+        if container_path is None:
+            # Simple path - add to files set
+            simple_paths.add(Path(host_path))
+        else:
+            # Mapping - add to mappings dict
+            mappings[Path(host_path)] = Path(container_path)
+
+    return simple_paths, mappings
 
 
 def _parameters(args: dict) -> Parameters:
@@ -93,13 +118,19 @@ def _parameters(args: dict) -> Parameters:
         ('image', str),
         ('backend', str),
         ('libraries', lambda x: set(map(Path, x))),
-        ('files', lambda x: set(map(Path, x))),
         ('source', lambda x: Path(x) if x else None),
         ('wi4mpi', lambda x: Path(x) if x else None),
     ]:
         value = args.get(attribute) or profile_data.get(attribute)
         if value is not None:
             setattr(params, attribute, factory(value))
+
+    # Special handling for files to support path mappings
+    file_value = args.get('files') or profile_data.get('files')
+    if file_value is not None:
+        simple_paths, mappings = _process_file_mappings(file_value)
+        params.files = simple_paths
+        params.file_mappings = mappings
 
     return params
 
@@ -116,10 +147,18 @@ def _format_execute(parameters: Parameters) -> List[str]:
         if value:
             execute_command += [f"--{attr}", str(value)]
 
-    for attr in ['libraries', 'files']:
+    for attr in ['libraries']:
         value = getattr(parameters, attr, None)
         if value:
             execute_command += [f"--{attr}", ",".join(map(str, value))]
+
+    # Combine simple files and file mappings into single --files argument
+    all_files = list(parameters.files or [])
+    for host_path, container_path in (parameters.file_mappings or {}).items():
+        all_files.append(f"{host_path}:{container_path}")
+
+    if all_files:
+        execute_command += ["--files", ",".join(map(str, all_files))]
 
     return execute_command
 
@@ -248,7 +287,7 @@ class LaunchCommand(AbstractCommand):
         parser.add_argument(
             '--files',
             type=arguments.posix_path_list,
-            help="Comma-separated list of files to bind",
+            help="Comma-separated list of files to bind. Use 'host_path:container_path' to specify custom container destination",
             metavar='files',
         )
 

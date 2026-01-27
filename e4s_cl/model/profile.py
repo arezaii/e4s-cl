@@ -47,6 +47,25 @@ def attributes():
     }
 
 
+def parse_file_mapping(file_spec: str) -> tuple:
+    """Parse a file specification that may contain host:container path mapping.
+
+    Args:
+        file_spec: Either a simple path or "host_path:container_path" mapping
+
+    Returns:
+        tuple: (host_path, container_path) where container_path is None if no mapping
+    """
+    # Check if this looks like a path mapping (contains colon but isn't a Windows path)
+    if ':' in file_spec and not (len(file_spec) >= 2 and file_spec[1] == ':'):
+        # Split on first colon to handle cases like "C:\path" or paths with multiple colons
+        host_path, container_path = file_spec.split(':', 1)
+        return (host_path.strip(), container_path.strip())
+    else:
+        # Simple path - bind in place
+        return (file_spec, None)
+
+
 def homogenize_files(data: dict) -> None:
     """Cast all paths to posix-compliant format"""
     if not isinstance(data, dict) or 'files' not in data:
