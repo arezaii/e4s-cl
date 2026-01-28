@@ -76,6 +76,7 @@ class Parameters:
     libraries: set = field(default_factory=set)
     files: set = field(default_factory=set)
     file_mappings: dict = field(default_factory=dict)  # host -> container path mappings
+    file_permissions: dict = field(default_factory=dict)  # host -> permission mappings
     wi4mpi: Path = None
 
 
@@ -83,24 +84,31 @@ def _process_file_mappings(file_list):
     """Process a list of file specifications, extracting mappings and simple paths.
 
     Args:
-        file_list: List of file specs (may include "host:container" mappings)
+        file_list: List of file specs (may include "host:container:permission" mappings)
 
     Returns:
-        tuple: (simple_paths_set, mappings_dict)
+        tuple: (simple_paths_set, mappings_dict, permissions_dict)
     """
     simple_paths = set()
     mappings = {}
+    permissions = {}
 
     for file_spec in file_list or []:
-        host_path, container_path = parse_file_mapping(file_spec)
+        host_path, container_path, permission = parse_file_mapping(file_spec)
+        host_path_obj = Path(host_path)
+        
         if container_path is None:
             # Simple path - add to files set
-            simple_paths.add(Path(host_path))
+            simple_paths.add(host_path_obj)
         else:
             # Mapping - add to mappings dict
-            mappings[Path(host_path)] = Path(container_path)
+            mappings[host_path_obj] = Path(container_path)
+            
+        # Store permission if specified
+        if permission is not None:
+            permissions[host_path_obj] = permission
 
-    return simple_paths, mappings
+    return simple_paths, mappings, permissions
 
 
 def _parameters(args: dict) -> Parameters:
@@ -128,9 +136,10 @@ def _parameters(args: dict) -> Parameters:
     # Special handling for files to support path mappings
     file_value = args.get('files') or profile_data.get('files')
     if file_value is not None:
-        simple_paths, mappings = _process_file_mappings(file_value)
+        simple_paths, mappings, file_permissions = _process_file_mappings(file_value)
         params.files = simple_paths
         params.file_mappings = mappings
+        params.file_permissions = file_permissions
 
     return params
 
@@ -153,9 +162,21 @@ def _format_execute(parameters: Parameters) -> List[str]:
             execute_command += [f"--{attr}", ",".join(map(str, value))]
 
     # Combine simple files and file mappings into single --files argument
-    all_files = list(parameters.files or [])
+    all_files = []
+    
+    # Add simple files (no permissions allowed for simple files)
+    for file_path in parameters.files or []:
+        all_files.append(str(file_path))
+    
+    # Add file mappings (with potential permissions)
     for host_path, container_path in (parameters.file_mappings or {}).items():
-        all_files.append(f"{host_path}:{container_path}")
+        permission = parameters.file_permissions.get(host_path)
+        if permission is not None:
+            from e4s_cl.cf.containers import FileOptions
+            perm_str = 'ro' if permission == FileOptions.READ_ONLY else 'rw'
+            all_files.append(f"{host_path}:{container_path}:{perm_str}")
+        else:
+            all_files.append(f"{host_path}:{container_path}")
 
     if all_files:
         execute_command += ["--files", ",".join(map(str, all_files))]
@@ -287,7 +308,9 @@ class LaunchCommand(AbstractCommand):
         parser.add_argument(
             '--files',
             type=arguments.posix_path_list,
-            help="Comma-separated list of files to bind. Use 'host_path:container_path' to specify custom container destination",
+            help="Comma-separated list of files to bind. Use "
+                 "'src:dest' for custom destinations or 'src:dest:opts' "
+                 "to specify permissions (ro/rw)",
             metavar='files',
         )
 

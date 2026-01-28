@@ -215,22 +215,37 @@ def generate_rtld_path(container: Container,
 
 
 def _parse_file_mapping(file_spec: str) -> tuple:
-    """Parse a file specification that may contain host:container path mapping.
+    """Parse a file specification following apptainer src[:dest[:opts]] format.
 
     Args:
-        file_spec: Either a simple path or "host_path:container_path" mapping
+        file_spec: Either a simple path "src", "src:dest" mapping, or
+                   "src:dest:opts" mapping with options (ro/rw)
 
     Returns:
-        tuple: (host_path, container_path) where container_path is None if no mapping
+        tuple: (host_path, container_path, permission) where container_path
+               is None if no mapping, and permission is None if not specified
     """
-    # Check if this looks like a path mapping (contains colon but isn't a Windows path)
-    if ':' in file_spec and not (len(file_spec) >= 2 and file_spec[1] == ':'):
-        # Split on first colon to handle cases like "C:\path" or paths with multiple colons
-        host_path, container_path = file_spec.split(':', 1)
-        return (host_path.strip(), container_path.strip())
+    from e4s_cl.cf.containers import FileOptions
+    
+    # Check if this looks like a path mapping (contains colon)
+    if ':' in file_spec:
+        parts = file_spec.split(':', 2)  # Split into max 3 parts
+        host_path = parts[0].strip()
+        container_path = parts[1].strip()
+        
+        # Check if there's a permission flag (only valid with dest)
+        permission = None
+        if len(parts) == 3:
+            perm_flag = parts[2].strip().lower()
+            if perm_flag == 'ro':
+                permission = FileOptions.READ_ONLY
+            elif perm_flag == 'rw':
+                permission = FileOptions.READ_WRITE
+                
+        return (host_path, container_path, permission)
     else:
-        # Simple path - bind in place
-        return (file_spec, None)
+        # Simple path - bind in place, no options allowed
+        return (file_spec, None, None)
 
 
 def _check_access(path: Union[Path, str]) -> bool:
@@ -355,7 +370,10 @@ class ExecuteCommand(AbstractCommand):
 
         parser.add_argument('--files',
                             type=arguments.posix_path_list,
-                            help="Files to bind, comma-separated. Use 'host_path:container_path' for custom destinations",
+                            help="Files to bind, comma-separated. Use "
+                                 "'src:dest' for custom destinations or "
+                                 "'src:dest:opts' to specify permissions "
+                                 "(ro/rw). Options only valid with mappings.",
                             default=[],
                             metavar='files')
 
@@ -407,19 +425,25 @@ class ExecuteCommand(AbstractCommand):
             # it offers, using the entrypoint and the above libraries
             container.get_data()
 
-        # Bind all accessible requested files (supports both simple paths and host:container mappings)
+        # Bind all accessible requested files (supports both simple paths and
+        # host:container mappings with permission flags)
         for file_spec in args.files or []:
-            host_path_str, container_path_str = _parse_file_mapping(file_spec)
+            host_path_str, container_path_str, permission = _parse_file_mapping(file_spec)
             host_path = Path(host_path_str)
 
             if _check_access(host_path):
+                # Default to read-write if no permission specified
+                file_option = (permission if permission is not None 
+                             else FileOptions.READ_WRITE)
+                             
                 if container_path_str:
                     # Custom mapping
                     container_path = Path(container_path_str)
-                    container.bind_file(host_path, dest=container_path, option=FileOptions.READ_WRITE)
+                    container.bind_file(host_path, dest=container_path,
+                                       option=file_option)
                 else:
                     # Simple binding to same location
-                    container.bind_file(host_path, option=FileOptions.READ_WRITE)
+                    container.bind_file(host_path, option=file_option)
             else:
                 LOGGER.warning("Skipping inaccessible file: %s", host_path)
 

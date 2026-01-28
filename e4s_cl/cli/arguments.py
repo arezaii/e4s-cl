@@ -611,8 +611,23 @@ def posix_path(string):
 
 def posix_path_list(string):
     """Argument type callback.
-    Asserts that the string corresponds to a list of paths."""
-    return list(map(posix_path, string.split(',')))
+    Asserts that the string corresponds to a list of paths.
+    Preserves path mapping syntax (host:container) instead of treating as
+    literal paths."""
+    
+    def _process_path_spec(path_spec):
+        """Process a path specification that may contain mapping syntax."""
+        path_spec = path_spec.strip()
+        
+        # Check if this looks like a path mapping (contains colon)
+        if ':' in path_spec:
+            # This is a mapping - preserve the original syntax
+            return path_spec
+        else:
+            # This is a simple path - apply posix_path processing
+            return posix_path(path_spec)
+    
+    return list(map(_process_path_spec, string.split(',')))
 
 
 def existing_posix_path(string):

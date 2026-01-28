@@ -37,7 +37,7 @@ class ProfileCreateCommand(CreateCommand):
 
         parser.add_argument(
             '--files',
-            help="Comma-separated list of files to add to this profile. Use 'host_path:container_path' to specify custom container destination",
+            help="Comma-separated list of files to add to this profile. Use 'src:dest' for custom destinations or 'src:dest:opts' to specify permissions (ro/rw)",
             metavar='f1,f2,...',
             type=arguments.posix_path_list,
             default=arguments.SUPPRESS,
